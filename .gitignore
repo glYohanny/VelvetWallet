@@ -10,6 +10,9 @@ env/
 .coverage
 htmlcov/
 
+# ─── Registros de PM2 (iniciar.ps1 / ecosystem.config.js) ───
+/logs/
+
 # ─── Node y React Native (móvil) ───
 node_modules/
 npm-debug.log*

@@ -36,12 +36,18 @@ Desde la carpeta del proyecto, en Windows:
 .\iniciar.cmd            # los dos bancos (8001 y 8002), backend (8000) y app (8081)
 .\iniciar.cmd -SinApp    # solo simulador y backend
 .\iniciar.cmd -Detener   # cierra todo
+.\iniciar.cmd -Ventanas  # una ventana por servicio, sin PM2 (con recarga automática)
 ```
 
 Cierra lo que haya quedado corriendo en esos puertos, prepara `.venv` y las
-dependencias solo cuando cambian, abre una ventana por servicio y espera a que
-respondan. Necesita `backend\.env` (credenciales de Neon y Atlas, no está en git).
+dependencias solo cuando cambian, levanta los servicios y espera a que
+respondan. Necesita `backend\.env` (credenciales de las bases, no está en git).
 También levanta Postgres y Mongo en Docker (abre Docker Desktop si está cerrado).
+
+Los servicios corren con **PM2** (`npm install -g pm2`, configuración en
+`ecosystem.config.js`): si uno se cae, PM2 lo vuelve a levantar solo, y los
+registros quedan en `logs\`. `pm2 status` muestra el estado y `pm2 logs` los
+registros en vivo. Sin PM2 instalado, el script abre una ventana por servicio.
 
 ### El PC como servidor y la APK en el celular
 
