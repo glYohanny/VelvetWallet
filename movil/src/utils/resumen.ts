@@ -6,20 +6,37 @@
  * también el motor de proyección y las metas, y tiene que salir igual en todos.
  *
  * Reglas:
- *  · Ingresos del mes = el sueldo detectado, no los abonos recibidos ese mes.
- *    El sueldo llega a fin de mes; si se contaran abonos, hasta ese día el
- *    disponible sería negativo. Principio heredado de la v1: el sueldo se
- *    mantiene mes a mes.
+ *  · Ingresos del mes = el sueldo base + los ingresos extra de ese mes.
+ *    El sueldo cuenta como base fija y no como el abono del mes: llega a fin
+ *    de mes y, si se esperara a que llegue, hasta ese día el disponible sería
+ *    negativo. Principio heredado de la v1: el sueldo se mantiene mes a mes.
+ *    Los ingresos extra (una devolución, un trabajo extra) sí se suman cuando
+ *    llegan, sin contar las transferencias entre cuentas propias. Detalle de
+ *    cómo se separa cada abono en utils/abonos.ts.
  *  · Gastos del mes = cargos del mes hasta hoy, sin los excluidos.
  *  · Disponible = ingresos − gastos.
  */
 import type { Conexion, Movimiento } from "@/modelo/tipos";
+import {
+  abonosDelMes,
+  detectarSueldo,
+  esAbonoDeSueldo,
+  otrosIngresos,
+  sueldoBase,
+  type PerfilSueldo,
+} from "@/utils/abonos";
 import { claveMes } from "@/utils/formato";
 import { expandirPartes } from "@/utils/porciones";
 
 export type ResumenMes = {
   mes: string;
+  /** Sueldo base + ingresos extra del mes. */
   ingresos: number;
+  /** El sueldo base con que se calcula el mes (0 si no se conoce). */
+  sueldo: number;
+  /** Ingresos extra del mes: abonos que no son sueldo ni traspasos propios. */
+  otrosIngresos: number;
+  cantidadOtrosIngresos: number;
   gastos: number;
   disponible: number;
   cantidadGastos: number;
@@ -28,41 +45,51 @@ export type ResumenMes = {
 };
 
 /**
- * Sueldo detectado.
+ * El último abono de sueldo que llegó, o null.
  *
- * Preferimos el abono ya categorizado como "Sueldo" (cuando exista el
- * clasificador). Mientras tanto, como el backend aún no categoriza, se detecta
- * por heurística: el ingreso recurrente más reciente que NO sea una
- * transferencia entre cuentas propias. Así el disponible sale bien aunque la
- * categoría todavía no exista.
+ * Usa el mismo criterio que el backend (ver detectarSueldo): un abono suelto,
+ * como un depósito puntual, no puede pasar por sueldo.
  */
 export function sueldoDetectado(movimientos: Movimiento[]): Movimiento | null {
-  const porCategoria = movimientos.find((m) => m.monto > 0 && m.categoria === "Sueldo");
-  if (porCategoria) return porCategoria;
-
-  const esTransferencia = (m: Movimiento) =>
-    /transferencia/i.test(`${m.glosaOriginal ?? ""} ${m.comercio ?? ""}`);
-
-  const abonos = movimientos
-    .filter((m) => m.monto > 0 && !m.excluido && !esTransferencia(m))
-    .sort((a, b) => (a.fecha < b.fecha ? 1 : -1)); // más reciente primero
-
-  return abonos[0] ?? null;
+  const base = detectarSueldo(movimientos);
+  if (!base) return null;
+  return (
+    movimientos
+      .filter((m) => m.monto > 0 && !m.excluido && esAbonoDeSueldo(m, base))
+      .sort((a, b) => (a.fecha < b.fecha ? 1 : -1))[0] ?? null
+  );
 }
 
-export function resumenDelMes(movimientos: Movimiento[], mes: string): ResumenMes {
-  const sueldo = sueldoDetectado(movimientos);
+/**
+ * Resumen del mes. `perfil` es lo que entrega GET /api/perfil: con él manda el
+ * sueldo declarado o el que detecta el backend. Sin él (todavía cargando), el
+ * sueldo se detecta aquí con el mismo criterio.
+ */
+export function resumenDelMes(
+  movimientos: Movimiento[],
+  mes: string,
+  perfil?: PerfilSueldo | null,
+): ResumenMes {
+  const base = sueldoBase(movimientos, perfil);
+  const extra = otrosIngresos(abonosDelMes(movimientos, mes, base));
   const cargos = movimientos.filter((m) => m.monto < 0 && !m.excluido && claveMes(m.fecha) === mes);
   const gastos = cargos.reduce((suma, m) => suma + Math.abs(m.monto), 0);
-  const ingresos = sueldo?.monto ?? 0;
+  const sueldo = base?.monto ?? 0;
+  const ingresos = sueldo + extra.total;
+  const ultimoSueldo = movimientos
+    .filter((m) => m.monto > 0 && !m.excluido && esAbonoDeSueldo(m, base))
+    .sort((a, b) => (a.fecha < b.fecha ? 1 : -1))[0];
 
   return {
     mes,
     ingresos,
+    sueldo,
+    otrosIngresos: extra.total,
+    cantidadOtrosIngresos: extra.cantidad,
     gastos,
     disponible: ingresos - gastos,
     cantidadGastos: cargos.length,
-    diaDePago: sueldo ? new Date(sueldo.fecha).getDate() : null,
+    diaDePago: ultimoSueldo ? new Date(ultimoSueldo.fecha).getDate() : null,
   };
 }
 

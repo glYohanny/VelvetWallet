@@ -31,6 +31,7 @@ import { crearEstilos } from "@/tema/TemaContexto";
 import { useMovimientos, type VueltaDelBanco } from "@/datos/MovimientosContexto";
 import { marcarVisto, yaSeVio } from "@/datos/primeraVez";
 import { useSesion } from "@/sesion/SesionContexto";
+import { obtenerPerfil, type Perfil } from "@/servicios/perfil";
 import { ErrorSincronizacion } from "@/servicios/sincronizacion";
 import { claveMes, nombreMes, pesos } from "@/utils/formato";
 import { categoriaMasGrande, desglosar } from "@/utils/desglose";
@@ -78,6 +79,19 @@ export default function Inicio() {
   const [solicitando, setSolicitando] = useState(false);
   // Cuando el permiso guardado ya no sirve, hay que volver a autorizar en el banco.
   const [reautorizar, setReautorizar] = useState<string | null>(null);
+  // El sueldo base lo decide el backend (declarado o detectado). Se vuelve a
+  // pedir cuando cambian los movimientos: un sueldo nuevo puede cambiarlo.
+  // Si falla, el resumen lo detecta aquí con el mismo criterio.
+  const [perfil, setPerfil] = useState<Perfil | null>(null);
+  useEffect(() => {
+    let vivo = true;
+    obtenerPerfil()
+      .then((p) => vivo && setPerfil(p))
+      .catch(() => {});
+    return () => {
+      vivo = false;
+    };
+  }, [movimientos]);
   // A qué banco se va a autorizar. null = el primero que falte por conectar.
   const [bancoElegido, setBancoElegido] = useState<string | null>(null);
   // Mes que mira el panel. null = el más reciente con datos; cambia al tocar
@@ -241,7 +255,7 @@ export default function Inicio() {
   }
 
   const mes = mesElegido ?? claveMes(movimientos[0].fecha);
-  const resumen = resumenDelMes(movimientos, mes);
+  const resumen = resumenDelMes(movimientos, mes, perfil);
   const reparto = repartoPorCategoria(movimientos, mes);
   const comparacion = compararConMesAnterior(movimientos, mes);
 
@@ -330,10 +344,25 @@ export default function Inicio() {
         </View>
 
         <Aparecer style={estilos.par} demora={movimiento.escalon}>
-          <Superficie nivel={2} style={estilos.tarjeta}>
-            <Text style={estilos.rotuloTarjeta}>INGRESOS</Text>
-            <Cifra valor={resumen.ingresos} style={estilos.cifra} />
-          </Superficie>
+          {/* Toda la tarjeta lleva a los abonos del mes: qué es sueldo y qué
+              entró de más. Las transferencias entre cuentas propias no suman. */}
+          <Pressable
+            style={estilos.tarjetaTocable}
+            onPress={() => router.push({ pathname: "/abonos", params: { mes } })}
+            accessibilityRole="button"
+            accessibilityLabel="Ver los abonos del mes"
+          >
+            <Superficie nivel={2} style={estilos.tarjetaLlena}>
+              <Text style={estilos.rotuloTarjeta}>INGRESOS</Text>
+              <Cifra valor={resumen.ingresos} style={estilos.cifra} />
+              {resumen.otrosIngresos > 0 ? (
+                <Text style={estilos.pieTarjeta}>
+                  Sueldo + {pesos(resumen.otrosIngresos)} extra
+                </Text>
+              ) : null}
+              <Text style={estilos.accionTarjeta}>Abonos ›</Text>
+            </Superficie>
+          </Pressable>
           <Superficie nivel={2} style={estilos.tarjeta}>
             <Text style={estilos.rotuloTarjeta}>GASTOS</Text>
             <Cifra valor={resumen.gastos} style={estilos.cifra} />
@@ -556,4 +585,15 @@ const useEstilos = crearEstilos((colores) => StyleSheet.create({
   rotuloTarjeta: { color: colores.texto3, fontFamily: fuente.tituloMedio, fontSize: 12, letterSpacing: 1.2 },
   cifra: { color: colores.texto, fontFamily: fuente.titulo, fontSize: 24, letterSpacing: -0.5, marginTop: espacio.s },
   pieTarjeta: { color: colores.texto3, fontFamily: fuente.texto, fontSize: 12 },
+  // La tarjeta de ingresos es tocable: el Pressable ocupa la mitad del par y
+  // la superficie lo llena entero, para que se vea igual que la de gastos.
+  tarjetaTocable: { flex: 1 },
+  tarjetaLlena: { flex: 1, padding: espacio.l, gap: espacio.s },
+  accionTarjeta: {
+    color: colores.texto2,
+    fontFamily: fuente.textoFuerte,
+    fontSize: 12,
+    textDecorationLine: "underline",
+    marginTop: "auto",
+  },
 }));
