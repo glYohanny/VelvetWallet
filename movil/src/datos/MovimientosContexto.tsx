@@ -42,6 +42,16 @@ export type Novedades = {
 
 const SIN_NOVEDADES: Novedades = { nuevos: [], actualizados: {} };
 
+export type OpcionesSincronizar = {
+  /**
+   * Sincronización automática de fondo (datos/useSincronizacionAutomatica.ts):
+   * no muestra "Consultando tu banco…" ni deja avisos de error en pantalla.
+   * Corre cada pocos segundos y no debe hacer parpadear la interfaz; si falla,
+   * la próxima vuelta lo intenta de nuevo.
+   */
+  silencioso?: boolean;
+};
+
 /** Con qué vuelve el usuario desde el sitio del banco. */
 export type VueltaDelBanco = { banco: string; motivo?: string };
 
@@ -74,7 +84,13 @@ type ValorMovimientos = {
    * cuántos cambiaron y, banco por banco, cuáles no respondieron o necesitan
    * que se renueve el permiso (RF-07: uno caído no frena a los demás).
    */
-  sincronizar: () => Promise<{ nuevos: number; actualizados: number; bancos: ResultadoBanco[] }>;
+  sincronizar: (opciones?: OpcionesSincronizar) => Promise<{
+    nuevos: number;
+    actualizados: number;
+    bancos: ResultadoBanco[];
+    /** Los movimientos que llegaron en esta sincronización, completos. */
+    movimientosNuevos: Movimiento[];
+  }>;
   /**
    * Manda al usuario al SITIO DE SU BANCO para que inicie sesión y autorice.
    * En web la página se va al banco (y vuelve con ?banco=…): devuelve null.
@@ -198,9 +214,11 @@ export function ProveedorMovimientos({ children }: { children: ReactNode }) {
     };
   }, [usuario?.id, reemplazar, refrescarConexiones]);
 
-  const sincronizar = useCallback(async () => {
-    setSincronizando(true);
-    setError(null);
+  const sincronizar = useCallback(async ({ silencioso = false }: OpcionesSincronizar = {}) => {
+    if (!silencioso) {
+      setSincronizando(true);
+      setError(null);
+    }
     try {
       generacion.current++;
       // Vuelve a pedir al banco (re-corre la ingesta): así llegan los
@@ -228,16 +246,18 @@ export function ProveedorMovimientos({ children }: { children: ReactNode }) {
       // Cambió la fecha de la última sincronización y puede haber cambiado el
       // estado del permiso: la pantalla de Cuentas tiene que reflejarlo.
       refrescarConexiones();
+      const idsNuevos = new Set(r.nuevos);
       return {
         nuevos: r.nuevos.length,
         actualizados: r.actualizados.length,
         bancos: respuesta.bancos ?? [],
+        movimientosNuevos: r.movimientos.filter((m) => idsNuevos.has(m.id)),
       };
     } catch (e) {
-      setError(e instanceof Error ? e.message : "No se pudo sincronizar.");
+      if (!silencioso) setError(e instanceof Error ? e.message : "No se pudo sincronizar.");
       throw e;
     } finally {
-      setSincronizando(false);
+      if (!silencioso) setSincronizando(false);
     }
   }, [refrescarConexiones]);
 
