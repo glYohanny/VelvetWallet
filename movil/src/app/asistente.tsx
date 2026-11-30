@@ -181,7 +181,7 @@ export default function Asistente() {
         >
           {permiso === "falta" ? (
             <Permiso onAutorizar={autorizar} otorgando={otorgando}
-                     onDetalle={() => router.push("/cuentas/privacidad")} />
+                     onDetalle={() => router.push("/cuentas/privacidad", { withAnchor: true })} />
           ) : (
             <>
               {presentacion ? (

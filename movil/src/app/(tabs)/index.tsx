@@ -106,7 +106,8 @@ export default function Inicio() {
   async function cerrarAviso(ir: boolean) {
     setMostrarAviso(false);
     if (usuario?.id) await marcarVisto("clasificacion", usuario.id);
-    if (ir) router.push("/cuentas/privacidad");
+    // withAnchor: deja la lista de Cuentas debajo, para que "volver" llegue ahí.
+    if (ir) router.push("/cuentas/privacidad", { withAnchor: true });
   }
 
   // Los bancos del SFA que se pueden ofrecer y el que está elegido. Sin la
@@ -267,7 +268,7 @@ export default function Inicio() {
       params: deTodoElPeriodo
         ? { nombre: categoria, meses: serie.map((g) => g.mes).join(",") }
         : { nombre: categoria, mes },
-    });
+    }, { withAnchor: true }); // deja la lista de Gastos debajo de la categoría
   }
 
   return (

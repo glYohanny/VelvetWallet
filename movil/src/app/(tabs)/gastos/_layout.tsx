@@ -7,6 +7,10 @@ import { Stack } from "expo-router";
 
 import { useColores } from "@/tema/TemaContexto";
 
+// La lista queda siempre en la base de la pila, aunque se entre directo a una
+// subpantalla desde otra pestaña (p. ej. una categoría desde el Inicio).
+export const unstable_settings = { initialRouteName: "index" };
+
 export default function LayoutGastos() {
   const colores = useColores();
   return (
