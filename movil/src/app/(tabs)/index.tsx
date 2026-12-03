@@ -10,6 +10,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
+import { Aviso } from "@/components/Aviso";
 import { AvisoClasificacion } from "@/components/AvisoClasificacion";
 import { BarraCategorias } from "@/components/BarraCategorias";
 import { Boton } from "@/components/Boton";
@@ -19,19 +20,25 @@ import { EsqueletoInicio } from "@/components/Esqueleto";
 import { GastoMasGrande } from "@/components/GastoMasGrande";
 import { GraficoCategorias } from "@/components/GraficoCategorias";
 import { GraficoMeses } from "@/components/GraficoMeses";
-import { Aparecer } from "@/components/Movimiento";
+import { Mascota, NOMBRE_MASCOTA } from "@/components/Mascota";
+import { Aparecer, Tocable } from "@/components/Movimiento";
+import { mensajeDeVuelta, PanelAutorizacion } from "@/components/PanelAutorizacion";
 import { PanelFlujo } from "@/components/PanelFlujo";
 import { Pantalla, Seccion } from "@/components/Pantalla";
 import { Superficie } from "@/components/Superficie";
-import { colores, espacio, fuente, movimiento, radio } from "@/constants/tema";
+import { espacio, fuente, movimiento, radio } from "@/constants/tema";
+import { crearEstilos } from "@/tema/TemaContexto";
 import { useMovimientos, type VueltaDelBanco } from "@/datos/MovimientosContexto";
 import { marcarVisto, yaSeVio } from "@/datos/primeraVez";
 import { useSesion } from "@/sesion/SesionContexto";
+import { obtenerPerfil, type Perfil } from "@/servicios/perfil";
 import { ErrorSincronizacion } from "@/servicios/sincronizacion";
 import { claveMes, nombreMes, pesos } from "@/utils/formato";
 import { categoriaMasGrande, desglosar } from "@/utils/desglose";
+import type { Conexion } from "@/modelo/tipos";
 import {
   compararConMesAnterior,
+  conexionesConProblema,
   gastoUltimosMeses,
   mesAnterior,
   promedioMensual,
@@ -49,68 +56,20 @@ function describirResultado(r: { nuevos: number; actualizados: number }): string
   return partes.length > 0 ? partes.join(" · ") : "Todo al día. No hay movimientos nuevos.";
 }
 
-/** Mensaje para el usuario según cómo volvió del sitio del banco. */
-function mensajeDeVuelta(v: VueltaDelBanco): string {
-  if (v.banco === "rechazado") return "Rechazaste el acceso en tu banco. No se compartió nada.";
-  if (v.motivo === "otro_cliente") {
-    return "Este banco ya está vinculado a otro RUT en tu cuenta. Desvincúlalo antes de autorizar con otro.";
-  }
-  if (v.motivo === "expirado") {
-    return "La autorización venció o ya se había usado. Vuelve a intentarlo.";
-  }
-  return "No se pudo completar la vinculación con tu banco. Intenta de nuevo.";
-}
-
-/**
- * Panel de autorización: explica qué se pide y manda al usuario al SITIO DE SU
- * BANCO. Allá inicia sesión con su RUT y su clave y aprueba; Velvet no ve ni
- * guarda esos datos (OAuth del SFA). El banco lo devuelve a la app.
- */
-function PanelAutorizacion({
-  motivo,
-  ocupado,
-  onIrAlBanco,
-  onCancelar,
-}: {
-  motivo?: string | null;
-  ocupado: boolean;
-  onIrAlBanco: () => void;
-  onCancelar?: () => void;
-}) {
-  return (
-    <View style={estilos.consent}>
-      <Text style={estilos.consentTitulo}>Autorización de acceso</Text>
-      {motivo ? <Text style={estilos.consentMotivo}>{motivo}</Text> : null}
-      <Text style={estilos.consentTexto}>
-        Velvet Wallet solicita tu permiso para leer, en tu banco:
-      </Text>
-      <Text style={estilos.consentItem}>•  Tus cuentas y saldos</Text>
-      <Text style={estilos.consentItem}>•  Tus movimientos</Text>
-
-      <Text style={estilos.consentNota}>
-        Te llevaremos al sitio de Banco Simulado SFA. Inicias sesión allá con tu RUT y tu clave y
-        decides si autorizas. Velvet nunca ve tu clave, y puedes revocar el acceso cuando quieras.
-      </Text>
-
-      <Boton
-        titulo={ocupado ? "Abriendo tu banco…" : "Ir a Banco Simulado SFA"}
-        onPress={onIrAlBanco}
-        cargando={ocupado}
-        style={estilos.autorizar}
-      />
-      {!ocupado && onCancelar ? (
-        <Pressable onPress={onCancelar} style={estilos.cancelar}>
-          <Text style={estilos.cancelarTexto}>Cancelar</Text>
-        </Pressable>
-      ) : null}
-    </View>
-  );
+/** Por qué el dato de un banco no está completo, en pocas palabras. */
+function problemaDe(c: Conexion): string {
+  if (c.estado === "sin_respuesta") return "no respondió";
+  if (c.estado === "autorizacion_vencida") return "tiene el permiso vencido";
+  return "no se actualiza hace rato";
 }
 
 export default function Inicio() {
+  const estilos = useEstilos();
   const router = useRouter();
-  const { movimientos, sincronizando, cargaInicial, sincronizar, irAlBanco, completarVinculacion, desvincular, clienteBanco, error } =
-    useMovimientos();
+  const {
+    movimientos, sincronizando, cargaInicial, sincronizar, irAlBanco, completarVinculacion,
+    clienteBanco, conexiones, instituciones, error,
+  } = useMovimientos();
   // Vuelta desde el sitio del banco (web): ?banco=vinculado|rechazado|error&motivo=…
   const parametros = useLocalSearchParams<{ banco?: string; motivo?: string }>();
   const vueltaProcesada = useRef(false);
@@ -120,7 +79,21 @@ export default function Inicio() {
   const [solicitando, setSolicitando] = useState(false);
   // Cuando el permiso guardado ya no sirve, hay que volver a autorizar en el banco.
   const [reautorizar, setReautorizar] = useState<string | null>(null);
-  const [confirmarDesvincular, setConfirmarDesvincular] = useState(false);
+  // El sueldo base lo decide el backend (declarado o detectado). Se vuelve a
+  // pedir cuando cambian los movimientos: un sueldo nuevo puede cambiarlo.
+  // Si falla, el resumen lo detecta aquí con el mismo criterio.
+  const [perfil, setPerfil] = useState<Perfil | null>(null);
+  useEffect(() => {
+    let vivo = true;
+    obtenerPerfil()
+      .then((p) => vivo && setPerfil(p))
+      .catch(() => {});
+    return () => {
+      vivo = false;
+    };
+  }, [movimientos]);
+  // A qué banco se va a autorizar. null = el primero que falte por conectar.
+  const [bancoElegido, setBancoElegido] = useState<string | null>(null);
   // Mes que mira el panel. null = el más reciente con datos; cambia al tocar
   // una barra del gráfico de meses.
   const [mesElegido, setMesElegido] = useState<string | null>(null);
@@ -147,23 +120,34 @@ export default function Inicio() {
   async function cerrarAviso(ir: boolean) {
     setMostrarAviso(false);
     if (usuario?.id) await marcarVisto("clasificacion", usuario.id);
-    if (ir) router.push("/cuentas/privacidad");
+    // withAnchor: deja la lista de Cuentas debajo, para que "volver" llegue ahí.
+    if (ir) router.push("/cuentas/privacidad", { withAnchor: true });
   }
 
-  async function alDesvincular() {
-    try {
-      await desvincular();
-    } catch {
-      // El mensaje ya quedó en `error`.
-    } finally {
-      setConfirmarDesvincular(false);
-    }
-  }
+  // Los bancos del SFA que se pueden ofrecer y el que está elegido. Sin la
+  // lista (backend antiguo), queda el de siempre.
+  const nombresBancos = instituciones.length ? instituciones.map((i) => i.nombre) : ["tu banco"];
+  const porConectar = instituciones.filter((i) => !i.conectada).map((i) => i.nombre);
+  const banco = bancoElegido ?? porConectar[0] ?? nombresBancos[0];
+  const bancosVinculados = conexiones.filter((c) => (c.fuente ?? "sfa") === "sfa").length;
+  const conProblema = conexionesConProblema(conexiones);
 
   async function alSincronizar() {
     setResultado(null);
     try {
-      setResultado(describirResultado(await sincronizar()));
+      const r = await sincronizar();
+      // Cada banco por separado (RF-07): si uno no respondió, el resto llegó
+      // igual, y se dice cuál faltó en vez de esconderlo.
+      const fallidos = r.bancos.filter((b) => !b.ok && b.codigo === "sin_respuesta");
+      const vencido = r.bancos.find((b) => !b.ok && b.codigo === "reautorizar");
+      setResultado(
+        [describirResultado(r), ...fallidos.map((b) => `${b.institucion} no respondió: se muestran sus datos de la última vez.`)]
+          .join("\n"),
+      );
+      if (vencido) {
+        setBancoElegido(vencido.institucion);
+        setReautorizar(`El permiso de ${vencido.institucion} venció. Renuévalo en su sitio.`);
+      }
     } catch (e) {
       if (e instanceof ErrorSincronizacion && e.codigo === "reautorizar") {
         setReautorizar(e.message);
@@ -192,7 +176,7 @@ export default function Inicio() {
     setAviso(null);
     setAbriendoBanco(true);
     try {
-      const vuelta = await irAlBanco(); // en web la página se va al banco
+      const vuelta = await irAlBanco(banco); // en web la página se va al banco
       if (vuelta) await procesarVuelta(vuelta);
     } catch {
       // El mensaje ya quedó en `error`.
@@ -253,6 +237,9 @@ export default function Inicio() {
               setSolicitando(false);
               setReautorizar(null);
             }}
+            bancos={nombresBancos}
+            banco={banco}
+            onElegir={setBancoElegido}
           />
         )}
 
@@ -268,7 +255,7 @@ export default function Inicio() {
   }
 
   const mes = mesElegido ?? claveMes(movimientos[0].fecha);
-  const resumen = resumenDelMes(movimientos, mes);
+  const resumen = resumenDelMes(movimientos, mes, perfil);
   const reparto = repartoPorCategoria(movimientos, mes);
   const comparacion = compararConMesAnterior(movimientos, mes);
 
@@ -295,10 +282,11 @@ export default function Inicio() {
       params: deTodoElPeriodo
         ? { nombre: categoria, meses: serie.map((g) => g.mes).join(",") }
         : { nombre: categoria, mes },
-    });
+    }, { withAnchor: true }); // deja la lista de Gastos debajo de la categoría
   }
 
   return (
+    <View style={estilos.contenedor}>
     <Pantalla
       titulo="Velvet Wallet"
       marca
@@ -331,22 +319,50 @@ export default function Inicio() {
             se guardara el cliente del banco (sin nombre), para poder cambiarlo. */}
         <View style={estilos.vinculoFila}>
           <Text style={estilos.vinculo}>
-            {clienteBanco?.nombre
-              ? `Banco vinculado como ${clienteBanco.nombre} · ${clienteBanco.rut}`
-              : "Banco vinculado"}
+            {bancosVinculados > 1
+              ? `${bancosVinculados} bancos vinculados${clienteBanco?.nombre ? " como " + clienteBanco.nombre : ""}`
+              : clienteBanco?.nombre
+                ? `Banco vinculado como ${clienteBanco.nombre} · ${clienteBanco.rut}`
+                : "Banco vinculado"}
           </Text>
-          {!confirmarDesvincular ? (
-            <Pressable onPress={() => setConfirmarDesvincular(true)} hitSlop={8}>
-              <Text style={estilos.vinculoAccion}>Desvincular</Text>
+          {porConectar.length > 0 && !solicitando ? (
+            <Pressable
+              onPress={() => {
+                setBancoElegido(porConectar[0]);
+                setSolicitando(true);
+              }}
+              hitSlop={8}
+            >
+              <Text style={estilos.vinculoAccion}>Conectar otro</Text>
             </Pressable>
-          ) : null}
+          ) : (
+            // Desvincular o renovar va banco por banco, en Cuentas.
+            <Pressable onPress={() => router.push("/cuentas")} hitSlop={8}>
+              <Text style={estilos.vinculoAccion}>Administrar</Text>
+            </Pressable>
+          )}
         </View>
 
         <Aparecer style={estilos.par} demora={movimiento.escalon}>
-          <Superficie nivel={2} style={estilos.tarjeta}>
-            <Text style={estilos.rotuloTarjeta}>INGRESOS</Text>
-            <Cifra valor={resumen.ingresos} style={estilos.cifra} />
-          </Superficie>
+          {/* Toda la tarjeta lleva a los abonos del mes: qué es sueldo y qué
+              entró de más. Las transferencias entre cuentas propias no suman. */}
+          <Pressable
+            style={estilos.tarjetaTocable}
+            onPress={() => router.push({ pathname: "/abonos", params: { mes } })}
+            accessibilityRole="button"
+            accessibilityLabel="Ver los abonos del mes"
+          >
+            <Superficie nivel={2} style={estilos.tarjetaLlena}>
+              <Text style={estilos.rotuloTarjeta}>INGRESOS</Text>
+              <Cifra valor={resumen.ingresos} style={estilos.cifra} />
+              {resumen.otrosIngresos > 0 ? (
+                <Text style={estilos.pieTarjeta}>
+                  Sueldo + {pesos(resumen.otrosIngresos)} extra
+                </Text>
+              ) : null}
+              <Text style={estilos.accionTarjeta}>Abonos ›</Text>
+            </Superficie>
+          </Pressable>
           <Superficie nivel={2} style={estilos.tarjeta}>
             <Text style={estilos.rotuloTarjeta}>GASTOS</Text>
             <Cifra valor={resumen.gastos} style={estilos.cifra} />
@@ -355,28 +371,31 @@ export default function Inicio() {
         </Aparecer>
       </Superficie>
 
-      {confirmarDesvincular ? (
-        <View style={estilos.confirmar}>
-          <Text style={estilos.confirmarTexto}>
-            Se revoca el permiso y se borran de Velvet tus cuentas y movimientos de este banco.
-          </Text>
-          <View style={estilos.confirmarAcciones}>
-            <Pressable onPress={() => setConfirmarDesvincular(false)} style={estilos.cancelar}>
-              <Text style={estilos.cancelarTexto}>Cancelar</Text>
-            </Pressable>
-            <Pressable onPress={alDesvincular} style={estilos.cancelar}>
-              <Text style={estilos.confirmarSi}>Sí, desvincular</Text>
-            </Pressable>
-          </View>
+      {/* RF-35: si un banco no está al día, el disponible de arriba no incluye
+          lo más reciente de ese banco. Se dice, no se esconde. */}
+      {conProblema.length > 0 ? (
+        <View style={estilos.avisoBancos}>
+          <Aviso detalle="Tócalo para ver el estado de cada banco." onPress={() => router.push("/cuentas")}>
+            {conProblema.length === 1
+              ? `${conProblema[0].institucion} ${problemaDe(conProblema[0])}: el total no incluye lo más reciente de ese banco.`
+              : `${conProblema.length} bancos sin datos al día (${conProblema.map((c) => c.institucion).join(", ")}): el total no incluye lo más reciente de ellos.`}
+          </Aviso>
         </View>
       ) : null}
 
-      {reautorizar ? (
+      {reautorizar || solicitando ? (
         <PanelAutorizacion
           motivo={reautorizar}
           ocupado={abriendoBanco || sincronizando}
           onIrAlBanco={alIrAlBanco}
-          onCancelar={() => setReautorizar(null)}
+          onCancelar={() => {
+            setReautorizar(null);
+            setSolicitando(false);
+          }}
+          // Al renovar un permiso se va a ESE banco; al conectar otro, a los que faltan.
+          bancos={reautorizar ? [banco] : porConectar}
+          banco={banco}
+          onElegir={setBancoElegido}
         />
       ) : null}
 
@@ -445,6 +464,18 @@ export default function Inicio() {
         onIr={() => cerrarAviso(true)}
       />
     </Pantalla>
+
+    {/* El asistente flota sobre el inicio y no tiene pestaña propia: no es
+        una sección más de la app, es otra forma de preguntarle a las mismas
+        secciones. */}
+    <Tocable
+      onPress={() => router.push("/asistente")}
+      style={estilos.asistente}
+      accessibilityLabel={`Preguntarle a ${NOMBRE_MASCOTA}`}
+    >
+      <Mascota tamano={38} />
+    </Tocable>
+    </View>
   );
 }
 
@@ -460,7 +491,24 @@ export default function Inicio() {
  */
 const HUECO_ZONA = radio.xl - radio.l - 1;
 
-const estilos = StyleSheet.create({
+const useEstilos = crearEstilos((colores) => StyleSheet.create({
+  contenedor: { flex: 1 },
+  // Sobre la barra de pestañas (68 px de alto) y con el borde alto más claro,
+  // como toda superficie de la app: la luz cae desde arriba.
+  asistente: {
+    position: "absolute",
+    right: espacio.l,
+    bottom: 68 + espacio.l,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: colores.tarjetaAlta,
+    borderWidth: 1,
+    borderColor: colores.acentoBorde,
+    borderTopColor: colores.bordeVivo,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   // El relleno de la zona es lo que fija el radio de las tarjetas que lleva
   // dentro: `radio.xl` menos este hueco tiene que dar `radio.l`. Si se cambia
   // uno hay que cambiar el otro, o las curvas dejan de ser concéntricas.
@@ -489,21 +537,7 @@ const estilos = StyleSheet.create({
     marginBottom: espacio.m,
   },
   sincronizar: { marginTop: espacio.s },
-  // ── panel de consentimiento ──
-  consent: {
-    backgroundColor: colores.tarjeta,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colores.borde,
-    borderTopColor: colores.bordeAlto,
-    borderRadius: radio.l,
-    padding: espacio.l,
-    marginTop: espacio.s,
-    gap: espacio.s,
-  },
-  consentTitulo: { color: colores.texto, fontFamily: fuente.tituloMedio, fontSize: 16, marginBottom: espacio.xs },
-  consentTexto: { color: colores.texto2, fontFamily: fuente.texto, fontSize: 14, lineHeight: 20 },
-  consentItem: { color: colores.texto, fontFamily: fuente.textoFuerte, fontSize: 14, lineHeight: 22 },
-  consentNota: { color: colores.texto3, fontFamily: fuente.texto, fontSize: 12, lineHeight: 18, marginTop: espacio.xs },
+  // ── avisos ──
   aviso: {
     color: colores.texto,
     backgroundColor: colores.alertaSuave,
@@ -517,7 +551,6 @@ const estilos = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
   },
-  consentMotivo: { color: colores.alerta, fontFamily: fuente.texto, fontSize: 13, lineHeight: 19 },
   vinculoFila: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: espacio.s, marginTop: espacio.s, flexWrap: "wrap" },
   vinculo: { color: colores.texto3, fontFamily: fuente.texto, fontSize: 12, textAlign: "center" },
   // Desvincular es destructivo, y lo destructivo no se pinta de rojo en su
@@ -534,9 +567,7 @@ const estilos = StyleSheet.create({
   confirmarTexto: { color: colores.texto, fontFamily: fuente.texto, fontSize: 13, lineHeight: 19 },
   confirmarAcciones: { flexDirection: "row", justifyContent: "flex-end", gap: espacio.l },
   confirmarSi: { color: colores.acento, fontFamily: fuente.textoFuerte, fontSize: 14 },
-  autorizar: { marginTop: espacio.m },
-  cancelar: { alignItems: "center", paddingVertical: espacio.s, marginTop: espacio.xs },
-  cancelarTexto: { color: colores.texto3, fontFamily: fuente.texto, fontSize: 14 },
+  avisoBancos: { marginTop: espacio.l },
   // ── resto ──
   resultado: {
     backgroundColor: colores.acentoSuave,
@@ -554,4 +585,15 @@ const estilos = StyleSheet.create({
   rotuloTarjeta: { color: colores.texto3, fontFamily: fuente.tituloMedio, fontSize: 12, letterSpacing: 1.2 },
   cifra: { color: colores.texto, fontFamily: fuente.titulo, fontSize: 24, letterSpacing: -0.5, marginTop: espacio.s },
   pieTarjeta: { color: colores.texto3, fontFamily: fuente.texto, fontSize: 12 },
-});
+  // La tarjeta de ingresos es tocable: el Pressable ocupa la mitad del par y
+  // la superficie lo llena entero, para que se vea igual que la de gastos.
+  tarjetaTocable: { flex: 1 },
+  tarjetaLlena: { flex: 1, padding: espacio.l, gap: espacio.s },
+  accionTarjeta: {
+    color: colores.texto2,
+    fontFamily: fuente.textoFuerte,
+    fontSize: 12,
+    textDecorationLine: "underline",
+    marginTop: "auto",
+  },
+}));

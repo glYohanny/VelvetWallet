@@ -107,14 +107,110 @@ Todo va filtrado por el usuario del token (JWT): cada usuario ve solo lo suyo.
 | `POST /api/conexiones` | Trae (o re-trae) los datos con el permiso guardado |
 | `GET /api/conexiones`, `DELETE /api/conexiones/{id}` | Bancos vinculados; desvincular revoca el permiso y borra sus datos |
 | `GET/POST/PATCH/DELETE /api/metas` | Metas de ahorro, cada una con su proyección Monte Carlo |
+| `POST /api/cartolas` | Importa una cartola CSV (RF-12), a una cuenta existente o de un banco fuera del SFA; con `simular` es una vista previa |
+| `POST /api/movimientos/{id}/excluir`, `/duplicado`; `DELETE .../exclusion` | No es gasto, o es duplicado de otro (RF-14); volver a contarlo |
+| `PUT /api/movimientos/{id}/division`, `DELETE .../division` | Repartir un gasto entre categorías; las partes suman el monto exacto |
+| `POST /api/movimientos`, `DELETE /api/movimientos/{id}` | Anotar un gasto o ingreso en efectivo (RF-13); borrar solo lo anotado a mano |
 | `GET /api/privacidad/finalidades`, `POST .../{finalidad}` | Para qué se usan los datos; consentir y revocar por finalidad |
 
 **La clave del banco nunca pasa por Velvet**: el usuario la escribe en la página del banco
 (ver `simulador/README.md`, "Autorización en el sitio del banco"). Velvet guarda solo el refresh
-token del permiso (en producción, cifrado).
+token del permiso, cifrado (ver abajo).
 
-Si la base se creó antes de la columna `transaccion.categoria_origen`, la ingesta la agrega sola la
-primera vez (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`).
+Si la base se creó con un esquema anterior (sin `transaccion.categoria_origen`, o con
+`usuario.sueldo_declarado` numérico), el backend la pone al día solo la primera vez que se conecta
+(`ingesta/esquema.py`, idempotente).
+
+## Varios bancos a la vez (RF-07)
+
+Cada conexión pertenece a un banco participante y habla solo con él: su URL, su página de
+autorización y las credenciales de Velvet en ese banco. Por defecto son los dos bancos del simulador
+(8001 y 8002); para otros, se pasa la lista en `SFA_BANCOS` (ver `ingesta/config.py`).
+
+- `GET /api/instituciones`: los bancos a los que se puede conectar y cuáles ya están vinculados.
+- `POST /api/conexiones/iniciar` con `institucion`: autorizar en ESE banco.
+- `POST /api/conexiones` sin `institucion` sincroniza **todos los bancos vinculados, cada uno en su
+  propia transacción** (`sincronizar_todos`). Si uno no responde, se marca *sin respuesta*, se siguen
+  mostrando sus datos de la última vez y los demás se guardan igual. Un permiso vencido en un banco
+  tampoco frena a los otros. La respuesta lo dice banco por banco en `bancos`.
+
+## Tres fuentes, un solo ledger (OE-1)
+
+Los movimientos entran por la API del SFA, por cartola CSV o anotados a mano, y terminan en el
+mismo modelo canónico: mismo clasificador, mismas recurrencias, mismos cálculos. `transaccion.fuente`
+dice por dónde entró cada uno.
+
+- **Cartolas** (`ingesta/cartola.py`): detecta el separador, salta los títulos hasta el
+  encabezado y entiende montos a la chilena (`$ 12.345`, cargos y abonos en columnas aparte),
+  fechas `dd/mm/aaaa` y archivos de Excel en Windows-1252. Una línea que no se puede leer se
+  informa con su número y el motivo, y el resto entra igual.
+- **Misma fuente, misma fila**: la huella `hash_dedup`. Reimportar la misma cartola, o una que se
+  solapa con la anterior, no duplica nada.
+- **Otra fuente, mismo movimiento** (RF-09, `ingesta/dedup.py`): la misma compra llega con otra
+  glosa ("Jumbo" / "COMPRA JUMBO LA FLORIDA") y a veces con la fecha contable, uno o dos días
+  después. Se considera la misma cuando el monto es idéntico y las fechas están a ≤ 3 días; entre
+  candidatos gana la fecha más cercana y después la glosa más parecida, uno a uno. Queda **un**
+  movimiento, y la otra fuente se anota en `transaccion_origen` con su propio crudo. Funciona en
+  los dos sentidos: si el historial entró por cartola y después la API trae lo mismo, la API pasa a
+  ser la fuente principal (trae el `transactionID`) y la cartola queda como origen adicional.
+- **Efectivo**: lo anotado a mano va a una cuenta "Efectivo" de la persona. Si elige la
+  categoría, es una decisión suya (queda como corrección); si no, la propone el clasificador.
+
+## Correcciones del usuario (RF-14)
+
+Recategorizar, excluir, marcar duplicado y dividir **no tocan el dato del banco**: monto, fecha,
+glosa y crudo quedan como llegaron. Cada corrección es una fila nueva en `correccion`, y deshacer
+también es una fila, así que la historia completa queda (`api/correcciones.py`).
+
+- **Excluir / duplicado** dejan `transaccion.estado = 'excluido'`, que es un derivado de esa capa y
+  lo que ya respetan el resumen, el flujo, las metas y las recurrencias. La sincronización no lo
+  toca: la corrección sobrevive. Un duplicado exige el mismo monto y que el otro sí cuente; el
+  original no se puede excluir mientras alguien sea duplicado de él (no quedaría ninguno).
+- **Dividir** guarda las partes en la corrección; el total sigue siendo el del movimiento y solo
+  cambia el reparto por categoría (en la app, `utils/porciones.ts`). Las partes tienen que sumar el
+  monto exacto. Si el banco cambia el monto después (pendiente → confirmada), el reparto deja de
+  aplicarse en vez de mostrar partes que ya no cuadran.
+
+## Cifrado en reposo (RF-31)
+
+Dos capas. El **almacenamiento** de Neon y Atlas cifra el disco completo: protege si alguien se
+lleva el disco o un respaldo físico. La **aplicación** cifra además, antes de escribir, lo más
+sensible: protege también si alguien llega a *leer* la base (un respaldo filtrado, credenciales
+robadas), porque lo que ve es `enc:v1:...`.
+
+| Qué se cifra en la aplicación | Dónde | Por qué |
+|---|---|---|
+| Refresh token del banco | `consentimiento.alcance_rar` | Es una credencial: con él se leen los datos de la persona en su banco |
+| RUT y nombre del cliente del banco | `consentimiento.alcance_rar` | Identifican a la persona |
+| Payload crudo | Mongo `payload_crudo.payload` | Es la respuesta íntegra del banco |
+| Sueldo declarado | `usuario.sueldo_declarado` | Dato sensible declarado por la persona |
+
+Los montos, fechas y glosas del modelo canónico **no** se cifran en la aplicación: sobre ellos se
+suman, filtran y proyectan en SQL, y cifrarlos obligaría a traer todo a memoria para cada cálculo.
+Quedan cubiertos por la capa del almacenamiento.
+
+- **AES-256-GCM** (`ingesta/cifrado.py`, librería `cryptography`): cifrado autenticado. Un dato
+  alterado no se descifra, en vez de entregarse corrupto, y por eso el payload crudo sigue sirviendo
+  como prueba de lo que mandó el banco (RF-06). `Repositorio.leer_crudo(ref)` lo devuelve idéntico.
+- **Cada valor queda atado a su registro**: el campo y el id van como dato asociado (AAD). El sueldo
+  cifrado de una persona copiado en la fila de otra, o el token de un banco copiado en otra
+  conexión, no se descifra.
+- **La clave no está en la base ni en el repo**: va en `VELVET_CLAVE_CIFRADO` en `backend/.env`.
+  **Todos los que usen la misma base necesitan la misma clave.** Sin clave configurada se usa una
+  de desarrollo que no protege nada, y el log lo avisa.
+
+```bash
+python -m ingesta.cifrado --generar-clave     # una clave nueva, para el .env
+python cifrar_datos_existentes.py --simular   # cuántos datos siguen en claro
+python cifrar_datos_existentes.py             # cifrarlos (idempotente)
+```
+
+**Rotar la clave:** la nueva en `VELVET_CLAVE_CIFRADO`, la vieja en `VELVET_CLAVES_ANTERIORES`,
+correr `cifrar_datos_existentes.py` y recién entonces quitar la vieja. Cada valor guarda la huella
+de la clave que lo cifró, así que conviven mientras dura la rotación.
+
+Lo que se le entrega a la persona (la app y la exportación de portabilidad) va descifrado: el
+cifrado protege el dato guardado, no se lo esconde a su dueño.
 
 ## Motor de proyección (Monte Carlo)
 

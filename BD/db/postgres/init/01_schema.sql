@@ -15,9 +15,11 @@
 --    migraciones versionadas y reversibles).
 --  · Los importes se guardan como NUMERIC. En CLP no hay decimales (RNF-29),
 --    pero NUMERIC deja el esquema abierto a otras monedas sin cambios.
---  · Cifrado en reposo (RNF-16 / RF-31): se resuelve a nivel de almacenamiento
---    o con pgcrypto sobre las columnas sensibles en fase de implementación;
---    el esquema deja marcadas cuáles son (ver COMMENT ON).
+--  · Cifrado en reposo (RNF-16 / RF-31), en dos capas: el almacenamiento del
+--    motor cifra el disco completo, y la aplicación cifra con AES-256-GCM las
+--    columnas más sensibles antes de escribirlas (backend/ingesta/cifrado.py).
+--    Esas columnas son texto con el formato enc:v1:... (ver COMMENT ON). La
+--    clave vive fuera de la base, en VELVET_CLAVE_CIFRADO.
 -- =============================================================================
 
 BEGIN;
@@ -35,13 +37,13 @@ CREATE TABLE usuario (
     email            citext        NOT NULL UNIQUE,
     nombre           varchar(120)  NOT NULL,
     hash_password    varchar(255)  NOT NULL,
-    sueldo_declarado numeric(15,2)          CHECK (sueldo_declarado >= 0),
+    sueldo_declarado text,
     created_at       timestamptz   NOT NULL DEFAULT now()
 );
 
 COMMENT ON TABLE  usuario                  IS 'Titular de la cuenta Velvet Wallet.';
 COMMENT ON COLUMN usuario.hash_password    IS 'Hash de la contraseña (Argon2/bcrypt). Nunca la contraseña en claro.';
-COMMENT ON COLUMN usuario.sueldo_declarado IS 'Sueldo configurado por el usuario (RF-36). Dato sensible.';
+COMMENT ON COLUMN usuario.sueldo_declarado IS 'Sueldo configurado por el usuario (RF-36). Dato sensible: cifrado por la aplicación (RF-31), por eso es texto. La validación del monto la hace la API.';
 
 -- =============================================================================
 -- 2. INSTITUCION
@@ -95,6 +97,7 @@ CREATE TABLE cuenta (
     id_externo         varchar(64),
     tipo               varchar(40)            CHECK (tipo IN ('corriente','vista','ahorro','credito','tarjeta','otro')),
     numero_enmascarado varchar(40),
+    apodo              varchar(60),
     moneda             varchar(3)    NOT NULL DEFAULT 'CLP',
     saldo              numeric(15,2),
     actualizado_at     timestamptz
@@ -102,6 +105,7 @@ CREATE TABLE cuenta (
 
 COMMENT ON TABLE  cuenta                    IS 'Cuenta o producto financiero obtenido vía SFA o cartola (RF-05).';
 COMMENT ON COLUMN cuenta.numero_enmascarado IS 'Solo dígitos finales enmascarados. No se almacena el número completo.';
+COMMENT ON COLUMN cuenta.apodo              IS 'Nombre que la institución le da a la cuenta (nickname). NULL si no lo informa.';
 COMMENT ON COLUMN cuenta.id_externo         IS 'accountId tal como lo entrega la institución. Único por conexión. NULL en carga manual.';
 
 -- =============================================================================
@@ -118,7 +122,7 @@ CREATE TABLE consentimiento (
 );
 
 COMMENT ON TABLE  consentimiento             IS 'Consentimiento granular otorgado por el usuario (RF-02 / RF-27).';
-COMMENT ON COLUMN consentimiento.alcance_rar IS 'Detalle RAR: a qué cuentas y datos se accede y por cuánto tiempo (Rich Authorization Requests).';
+COMMENT ON COLUMN consentimiento.alcance_rar IS 'Detalle RAR: a qué cuentas y datos se accede y por cuánto tiempo (Rich Authorization Requests). refreshToken, rutCliente y nombreCliente van cifrados por la aplicación (RF-31).';
 
 -- =============================================================================
 -- 6b. CONSENTIMIENTO_TRATAMIENTO  (finalidades distintas del acceso bancario)
@@ -143,7 +147,7 @@ CREATE TABLE consentimiento_tratamiento (
     id               uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
     usuario_id       uuid         NOT NULL REFERENCES usuario(id) ON DELETE CASCADE,
     finalidad        varchar(60)  NOT NULL
-                                  CHECK (finalidad IN ('entrenamiento_modelos')),
+                                  CHECK (finalidad IN ('entrenamiento_modelos', 'asistente_ia')),
     estado           varchar(20)  NOT NULL DEFAULT 'vigente'
                                   CHECK (estado IN ('vigente','expirado','revocado')),
     version_texto    varchar(20)  NOT NULL,
@@ -231,6 +235,8 @@ CREATE TABLE transaccion (
     hash_dedup              varchar(64)   NOT NULL UNIQUE,
     confianza_clasificacion numeric(5,4)           CHECK (confianza_clasificacion BETWEEN 0 AND 1),
     es_recurrente           boolean       NOT NULL DEFAULT false,
+    fuente                  varchar(20)   NOT NULL DEFAULT 'sfa'
+                                          CHECK (fuente IN ('sfa','cartola','manual')),
     created_at              timestamptz   NOT NULL DEFAULT now()
 );
 
@@ -242,7 +248,29 @@ COMMENT ON COLUMN transaccion.confianza_clasificacion IS 'Confianza [0..1] del c
 COMMENT ON COLUMN transaccion.glosa_normalizada       IS 'Glosa limpia (p. ej. "UBER *EATS 8829" → "Uber Eats") (RF-10).';
 COMMENT ON COLUMN transaccion.categoria_origen        IS 'Categoría tal como la manda la institución (merchantDetails.category del estándar). Es OPCIONAL y cada proveedor usa su propia taxonomía, sin equivalencia común: por eso se guarda aparte de categoria_id en vez de mezclarse con ella. Entra como señal del clasificador, que además de clasificar debe normalizar taxonomías distintas entre instituciones.';
 COMMENT ON COLUMN transaccion.id_externo              IS 'transactionID tal como lo entrega la institución. Clave de actualización (upsert) para fuentes SFA. NULL en carga manual.';
+COMMENT ON COLUMN transaccion.fuente                  IS 'Por qué camino entró primero: API del SFA, cartola CSV (RF-12) o carga manual (RF-13). Si otra fuente trae el mismo movimiento, queda en transaccion_origen (RF-09).';
 COMMENT ON COLUMN transaccion.monto                   IS 'Con signo: negativo = cargo, positivo = abono. No existe movimiento de monto cero. El dato original queda en payload_crudo (Mongo).';
+
+-- =============================================================================
+-- 9b. TRANSACCION_ORIGEN  (las otras fuentes que trajeron el mismo movimiento)
+-- =============================================================================
+-- RF-09: un movimiento que llega por dos caminos (la API del banco y una
+-- cartola del mismo período) es UNO solo en el ledger, pero no se pierde que
+-- llegó dos veces. La fuente principal queda en transaccion (fuente,
+-- payload_crudo_ref); cada fuente adicional, aquí, con su propio crudo.
+--
+-- hash_dedup único: es la huella de la fila en SU fuente. Reimportar la misma
+-- cartola la reconoce y no vuelve a fusionarla.
+CREATE TABLE transaccion_origen (
+    id                uuid         PRIMARY KEY DEFAULT gen_random_uuid(),
+    transaccion_id    uuid         NOT NULL REFERENCES transaccion(id) ON DELETE CASCADE,
+    fuente            varchar(20)  NOT NULL CHECK (fuente IN ('sfa','cartola','manual')),
+    payload_crudo_ref varchar(24),
+    hash_dedup        varchar(64)  NOT NULL UNIQUE,
+    recibido_at       timestamptz  NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE transaccion_origen IS 'Fuentes adicionales de un mismo movimiento, deduplicado entre fuentes (RF-09).';
 
 -- =============================================================================
 -- 10. CORRECCION  (capa de correcciones del usuario, no sobrescribe el origen)
@@ -391,6 +419,7 @@ CREATE UNIQUE INDEX uq_transaccion_cuenta_externo ON transaccion (cuenta_id, id_
 -- Bandeja "Por revisar": movimientos sin categoría (RF-18).
 CREATE INDEX idx_transaccion_sin_categoria ON transaccion (cuenta_id) WHERE categoria_id IS NULL;
 
+CREATE INDEX idx_transaccion_origen_tx   ON transaccion_origen (transaccion_id);
 CREATE INDEX idx_correccion_transaccion  ON correccion (transaccion_id);
 CREATE INDEX idx_correccion_usuario      ON correccion (usuario_id);
 CREATE INDEX idx_bitacora_usuario        ON bitacora_auditoria (usuario_id);

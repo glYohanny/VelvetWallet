@@ -40,6 +40,14 @@ ACCIONES = {
     "cuenta.suprimir":       "Solicitaste eliminar tu cuenta y tus datos",
     "categoria.corregir":    "Corregiste la categoría de un movimiento",
     "perfil.actualizar":     "Cambiaste tu sueldo declarado",
+    "datos.importar":        "Importaste una cartola",
+    "datos.registrar_manual": "Anotaste un movimiento a mano",
+    "datos.borrar_manual":   "Borraste un movimiento que habías anotado",
+    "correccion.excluir":    "Marcaste un movimiento como que no es gasto",
+    "correccion.duplicado":  "Marcaste un movimiento como duplicado",
+    "correccion.dividir":    "Repartiste un gasto entre categorías",
+    "correccion.deshacer":   "Deshiciste una corrección",
+    "asistente.consultar":   "Le hiciste preguntas al asistente sobre tus datos",
 }
 
 

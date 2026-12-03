@@ -4,9 +4,14 @@
  */
 import { Stack } from "expo-router";
 
-import { colores } from "@/constants/tema";
+import { useColores } from "@/tema/TemaContexto";
+
+// La lista queda siempre en la base de la pila, aunque se entre directo a una
+// subpantalla desde otra pestaña.
+export const unstable_settings = { initialRouteName: "index" };
 
 export default function LayoutMetas() {
+  const colores = useColores();
   return (
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colores.fondo } }} />
   );

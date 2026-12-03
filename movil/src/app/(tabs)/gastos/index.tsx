@@ -17,7 +17,8 @@ import { FilaMovimiento } from "@/components/FilaMovimiento";
 import { Nota, Pantalla } from "@/components/Pantalla";
 import { Segmentos } from "@/components/Segmentos";
 import { SelectorMes } from "@/components/SelectorMes";
-import { colores, espacio, fuente } from "@/constants/tema";
+import { espacio, fuente } from "@/constants/tema";
+import { crearEstilos } from "@/tema/TemaContexto";
 import { useMovimientos } from "@/datos/MovimientosContexto";
 import { claveMes, pesos } from "@/utils/formato";
 
@@ -33,6 +34,7 @@ const TODAS = "__todas__";
 const SIN_CATEGORIA = "__sin__";
 
 export default function Gastos() {
+  const estilos = useEstilos();
   const router = useRouter();
   const { movimientos, novedades, cargaInicial, marcarVistas } = useMovimientos();
 
@@ -106,6 +108,16 @@ export default function Gastos() {
     return (
       <Pantalla titulo="Gastos">
         <Nota>Aún no tienes movimientos. Sincroniza para ver tus gastos aquí.</Nota>
+        <View style={estilos.fijos}>
+          <GrupoDeFilas>
+            <Fila
+              titulo="Anotar un gasto en efectivo"
+              icono="cash-outline"
+              onPress={() => router.push("/gastos/nuevo")}
+              ultima
+            />
+          </GrupoDeFilas>
+        </View>
       </Pantalla>
     );
   }
@@ -141,6 +153,12 @@ export default function Gastos() {
             detalle="Cuánto suman y cada cuánto vuelven"
             icono="repeat"
             onPress={() => router.push("/gastos/suscripciones")}
+          />
+          <Fila
+            titulo="Anotar un gasto en efectivo"
+            detalle="Lo que no pasa por ningún banco"
+            icono="cash-outline"
+            onPress={() => router.push("/gastos/nuevo")}
             ultima
           />
         </GrupoDeFilas>
@@ -169,7 +187,7 @@ export default function Gastos() {
   );
 }
 
-const estilos = StyleSheet.create({
+const useEstilos = crearEstilos((colores) => StyleSheet.create({
   fijos: { marginTop: espacio.m },
   resumen: {
     flexDirection: "row",
@@ -180,4 +198,4 @@ const estilos = StyleSheet.create({
   resumenTexto: { color: colores.texto3, fontFamily: fuente.texto, fontSize: 13 },
   resumenTotal: { color: colores.texto2, fontFamily: fuente.tituloMedio, fontSize: 15 },
   lista: { marginTop: espacio.s },
-});
+}));

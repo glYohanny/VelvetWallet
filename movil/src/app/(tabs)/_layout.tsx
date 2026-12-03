@@ -9,8 +9,9 @@ import { Tabs } from "expo-router";
 import { BlurView } from "expo-blur";
 import { Platform, StyleSheet, View } from "react-native";
 
-import { colores } from "@/constants/tema";
+import { useColores } from "@/tema/TemaContexto";
 import { contarNovedades, useMovimientos } from "@/datos/MovimientosContexto";
+import { useSincronizacionAutomatica } from "@/datos/useSincronizacionAutomatica";
 
 type NombreIcono = keyof typeof Ionicons.glyphMap;
 
@@ -41,8 +42,12 @@ function FondoDeBarra() {
 }
 
 export default function LayoutPestanas() {
+  const colores = useColores();
   const { novedades } = useMovimientos();
   const sinVer = contarNovedades(novedades);
+  // Consulta al banco cada pocos segundos y avisa con una notificación si
+  // llegó un gasto o un abono nuevo. Corre en cualquier pestaña.
+  useSincronizacionAutomatica();
 
   return (
     <Tabs

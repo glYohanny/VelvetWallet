@@ -58,6 +58,14 @@ export type EstadoConexion =
 export type Conexion = {
   id: string;
   institucion: string;
+  /**
+   * Cómo llegan sus datos: por la API del SFA, por cartolas que importa la
+   * persona, o anotados a mano (efectivo). Solo las del SFA tienen un permiso
+   * que vence y que hay que reautorizar.
+   */
+  fuente?: OrigenMovimiento;
+  /** Fecha del movimiento más reciente. En una cartola, hasta dónde llega el dato. */
+  datosHasta?: string | null;
   estado: EstadoConexion;
   /** Última vez que se obtuvieron datos con éxito. null si nunca se sincronizó. */
   ultimaSincronizacion: string | null;
@@ -82,6 +90,11 @@ export type CuentaConectada = {
   idExterno: string | null;
   /** Tipo ya legible: "Cuenta Corriente", "Cuenta Vista"… */
   tipo: string;
+  /**
+   * Nombre que le da el banco ("Cuenta sueldo", "Ahorro"). Distingue dos
+   * cuentas del mismo tipo en bancos distintos. null si no lo informa.
+   */
+  apodo?: string | null;
   /**
    * Últimos dígitos, como los entrega la institución. El número completo no se
    * guarda. null si el banco no lo informó.
@@ -114,6 +127,15 @@ export type Correccion = {
   tipo: "recategorizar" | "marcar_duplicado" | "excluir" | "dividir";
   fecha: string;
   detalle?: string;
+  /** Esta fila deshace la anterior del mismo tipo. La historia no se borra. */
+  deshecha?: boolean;
+};
+
+/** Una parte de un gasto repartido entre categorías. Las partes suman el monto. */
+export type Parte = {
+  /** Con signo, como el movimiento. */
+  monto: number;
+  categoria: string;
 };
 
 /**
@@ -153,12 +175,27 @@ export type Movimiento = {
   esRecurrente: boolean;
   /** No es gasto: transferencia entre cuentas propias, por ejemplo. */
   excluido: boolean;
+  /** Por qué no cuenta: lo dijo la persona, o es duplicado de otro. null si cuenta. */
+  motivoExclusion?: "no_es_gasto" | "duplicado" | null;
+  /** Si es duplicado: el id del movimiento que sí cuenta. */
+  duplicadoDe?: string | null;
+  /**
+   * Si la persona lo repartió entre categorías. El total sigue siendo `monto`;
+   * cambia en qué categorías cuenta. null si no está dividido.
+   */
+  partes?: Parte[] | null;
+  /** Por dónde entró primero. */
   origen: OrigenMovimiento;
+  /**
+   * Todas las fuentes que lo trajeron, empezando por `origen`. Un movimiento
+   * que llegó por la API y por una cartola es UNO solo, con las dos (RF-09).
+   */
+  fuentes?: OrigenMovimiento[];
 
   // ── Trazabilidad (Ley 21.719: registro de tratamiento) ──
   /** Cuándo lo recibió Velvet Wallet. Distinto de `fecha`, que es la del banco. */
   recibidoEn: string;
-  /** Referencia al documento crudo en MongoDB tal como llegó. null en carga manual. */
+  /** Referencia al documento crudo en MongoDB tal como llegó (también lo anotado a mano). */
   payloadCrudoRef: string | null;
   /** Correcciones del usuario, en orden. Vacío si no hay. */
   correcciones: Correccion[];
